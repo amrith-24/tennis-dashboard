@@ -63,12 +63,6 @@ tests/            pytest suite (features, model, and a UI smoke test)
 .github/          CI workflow
 ```
 
-## Deploy (Streamlit Community Cloud)
-
-1. Push this repo to GitHub.
-2. Go to <https://share.streamlit.io>, sign in with GitHub, and click **Create app**.
-3. Pick `amrith-24/tennis-dashboard`, branch `main`, main file `app.py`, then **Deploy**.
-
 ## Roadmap
 
 - Load full ATP seasons and add Elo ratings

@@ -95,24 +95,60 @@ def build_state(df: pd.DataFrame) -> PlayerState:
 def build_features(df: pd.DataFrame) -> pd.DataFrame:
     """
     Convert chronologically ordered matches into a feature matrix.
-
-    Each match yields two rows (A=winner label 1, A=loser label 0) so the
-    model sees both perspectives. Both rows share a `match_id`, which must
-    be used to group cross-validation folds.
+    All matches on the same date use statistics from earlier dates.
     """
     state = PlayerState()
     rows = []
-    for match_id, (w, l, s) in enumerate(
-        zip(df["winner_name"], df["loser_name"], df["surface"])
-    ):
+    match_id = 0
+
+    def add_match_features(match, match_id):
+        w = match["winner_name"]
+        l = match["loser_name"]
+        s = match["surface"]
+
         for a, b, label in ((w, l, 1), (l, w, 0)):
             row = state.features(a, b, s)
-            row.update(
-                {"match_id": match_id, "player_a": a, "player_b": b,
-                 "surface": s, "label": label}
-            )
+            row.update({
+                "match_id": match_id,
+                "player_a": a,
+                "player_b": b,
+                "surface": s,
+                "label": label,
+                "tourney_date": match["tourney_date"] if "tourney_date" in df.columns else None
+            })
             rows.append(row)
-        state.update(w, l, s)  # update AFTER computing features: no leakage
+
+    if "tourney_date" in df.columns:
+        df = df.sort_values("tourney_date", kind="stable")
+
+        for _, day_matches in df.groupby("tourney_date", sort=True):
+
+            # Calculate features using earlier dates only
+            for _, match in day_matches.iterrows():
+                add_match_features(match, match_id)
+                match_id += 1
+
+            # Update statistics after the entire date
+            for _, match in day_matches.iterrows():
+                state.update(
+                    match["winner_name"],
+                    match["loser_name"],
+                    match["surface"]
+                )
+
+    else:
+        # Without dates, process matches sequentially
+        for _, match in df.iterrows():
+            add_match_features(match, match_id)
+
+            state.update(
+                match["winner_name"],
+                match["loser_name"],
+                match["surface"]
+            )
+
+            match_id += 1
+
     return pd.DataFrame(rows)
 
 

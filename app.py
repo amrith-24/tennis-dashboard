@@ -48,8 +48,8 @@ def get_matches() -> pd.DataFrame:
 
 @st.cache_resource
 def get_model():
-    X, y, groups = load_data(DATA_PATH)
-    return train_and_select(X, y, groups)  # (model, name, results_df)
+    X, y, groups, dates = load_data(DATA_PATH)
+    return train_and_select(X, y, groups, dates)
 
 
 try:
@@ -181,13 +181,14 @@ elif page == "Predict a Match":
     player_a = col1.selectbox("Player A", players, index=0)
     player_b = col2.selectbox("Player B", players, index=1)
     surface = col3.selectbox("Surface", surfaces)
+    prediction_date = st.date_input("Prediction Date", value=pd.Timestamp.today().date())
 
     if player_a == player_b:
         st.warning("Select two different players.")
         st.stop()
 
     if st.button("Predict", type="primary"):
-        result = predict_match(model, raw_df, player_a, player_b, surface)
+        result = predict_match(model, raw_df, player_a, player_b, surface, prediction_date)
         a_prob, b_prob, winner = result["player_a_prob"], result["player_b_prob"], result["predicted_winner"]
 
         st.divider()
@@ -208,7 +209,8 @@ elif page == "Predict a Match":
         st.plotly_chart(fig, **STRETCH)
 
         with st.expander("📐 How was this calculated?"):
-            state = build_state(raw_df)
+            historical_matches = raw_df[raw_df["tourney_date"] < pd.Timestamp(prediction_date)].copy()
+            state = build_state(historical_matches)
             feat_df = pd.DataFrame(
                 {
                     "Feature": ["Overall win rate", f"Win rate ({surface})", "Head-to-head rate"],
@@ -233,9 +235,10 @@ elif page == "Predict a Match":
 elif page == "Model Performance":
     st.title("Model Performance")
     st.write(
-        "Models are compared with grouped cross-validation (both perspectives of a match "
-        "stay in the same fold) on features built only from *earlier* matches, so there is "
-        "no look-ahead leakage."
+        "Models are compared using chronological cross-validation. "
+        "Both perspectives of each match stay in the same fold, and "
+        "features are calculated using only results available before "
+        "each match date."
     )
     st.metric("Selected model", model_name)
 

@@ -26,6 +26,8 @@ def load_matches(path: str = "matches.csv") -> pd.DataFrame:
     df = df[df["winner_name"] != df["loser_name"]]
 
     if "tourney_date" in df.columns:
-        df = df.sort_values("tourney_date", kind="stable")
+        df["tourney_date"] = pd.to_datetime(df["tourney_date"].astype(str), format="%Y%m%d", errors="coerce")
+        df = df.dropna(subset=["tourney_date"])
+        df = df.sort_values("tourney_date", kind="stable")  # stable sort preserves original order for same-date matches
 
     return df.reset_index(drop=True)

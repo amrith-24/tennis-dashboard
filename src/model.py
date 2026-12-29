@@ -59,6 +59,8 @@ def build_models() -> dict:
 
 def evaluate_model(name, model, X, y, groups, dates) -> dict:
     dates = pd.Series(dates).reset_index(drop=True)
+    groups = pd.Series(groups).reset_index(drop=True)
+    y = y.reset_index(drop=True)
     unique_dates = pd.Series(dates.unique()).sort_values().to_numpy()
     n_splits = min(5, len(unique_dates) - 1)
     cv = TimeSeriesSplit(n_splits=n_splits)
@@ -76,15 +78,53 @@ def evaluate_model(name, model, X, y, groups, dates) -> dict:
         X_train, y_train = X.iloc[train_mask], y.iloc[train_mask]
         X_test, y_test = X.iloc[test_mask], y.iloc[test_mask]
 
+        test_groups = groups.iloc[test_mask].reset_index(drop=True)
+
         #Create a fresh clone of the model for each fold to avoid data leakage
         fold_model = clone(model)
         fold_model.fit(X_train, y_train)
 
-        predictions = fold_model.predict(X_test)
-        probability =  fold_model.predict_proba(X_test)
+        probability =  fold_model.predict_proba(X_test)[:, 1]
 
-        accuracies.append(accuracy_score(y_test, predictions))
-        losses.append(log_loss(y_test, probability))
+        symmetrized_probability = []
+        symmetrized_labels = []
+
+        for match_id in test_groups.unique():
+
+            match_mask = (test_groups == match_id).to_numpy()
+
+            match_probabilities = probability[match_mask]
+            match_labels = y_test.iloc[match_mask].to_numpy()
+
+            if len(match_probabilities) != 2:
+                raise ValueError(
+                    f"Match {match_id} does not have exactly two rows."
+                )
+
+            p_label_1 = match_probabilities[match_labels == 1][0]
+            p_label_0 = match_probabilities[match_labels == 0][0]
+
+            p_sym = (p_label_1 + (1 - p_label_0)) / 2
+
+            symmetrized_probability.extend([p_sym, 1 - p_sym])
+            symmetrized_labels.extend([1, 0])
+
+        predictions = [
+            1 if p >= 0.5 else 0
+            for p in symmetrized_probability
+        ]
+
+        accuracies.append(
+            accuracy_score(symmetrized_labels, predictions)
+        )
+
+        losses.append(
+            log_loss(
+                symmetrized_labels,
+                symmetrized_probability,
+                labels=[0, 1]
+            )
+        )
 
     return {
         "Model": name,
@@ -92,6 +132,57 @@ def evaluate_model(name, model, X, y, groups, dates) -> dict:
         "Accuracy ±": float(pd.Series(accuracies).std()),
         "Log loss": float(pd.Series(losses).mean()),
         "Log loss ±": float(pd.Series(losses).std()),
+    }
+
+def evaluate_holdout(model, X_test, y_test, groups_test) -> dict:
+    """Evaluate a fitted model on an untouched chronological test set."""
+
+    groups_test = pd.Series(groups_test).reset_index(drop=True)
+    y_test = pd.Series(y_test).reset_index(drop=True)
+
+    probabilities = model.predict_proba(X_test)[:, 1]
+
+    symmetrized_probabilities = []
+    symmetrized_labels = []
+
+    for match_id in groups_test.unique():
+
+        match_mask = (groups_test == match_id).to_numpy()
+
+        match_probabilities = probabilities[match_mask]
+        match_labels = y_test.iloc[match_mask].to_numpy()
+
+        if len(match_probabilities) != 2:
+            raise ValueError(
+                f"Match {match_id} does not have exactly two rows."
+            )
+
+        if sorted(match_labels.tolist()) != [0, 1]:
+            raise ValueError(
+                f"Match {match_id} does not have one row for each label."
+            )
+
+        p_label_1 = match_probabilities[match_labels == 1][0]
+        p_label_0 = match_probabilities[match_labels == 0][0]
+
+        p_sym = (p_label_1 + (1 - p_label_0)) / 2
+
+        symmetrized_probabilities.extend([p_sym, 1 - p_sym])
+        symmetrized_labels.extend([1, 0])
+
+    predictions = [
+        1 if p >= 0.5 else 0
+        for p in symmetrized_probabilities
+    ]
+
+    return {
+        "Accuracy": accuracy_score(symmetrized_labels, predictions),
+        "Log loss": log_loss(
+            symmetrized_labels,
+            symmetrized_probabilities,
+            labels=[0, 1]
+        ),
+        "Matches": len(symmetrized_labels) // 2,
     }
 
 
@@ -131,6 +222,7 @@ def predict_match(model, raw_df: pd.DataFrame, player_a: str, player_b: str, sur
 
     def p_a_wins(a, b):
         X = pd.DataFrame([state.features(a, b, surface)])[FEATURE_COLUMNS]
+        assert list(X.columns) == FEATURE_COLUMNS, "Feature columns mismatch"
         return float(model.predict_proba(X)[0][1])
 
     a_prob = (p_a_wins(player_a, player_b) + (1 - p_a_wins(player_b, player_a))) / 2
@@ -142,10 +234,63 @@ def predict_match(model, raw_df: pd.DataFrame, player_a: str, player_b: str, sur
 
 
 if __name__ == "__main__":
+
     X, y, groups, dates = load_data()
-    print(f"Dataset: {len(X)} rows from {groups.nunique()} matches | {X.shape[1]} features\n")
-    best, best_name, results = train_and_select(X, y, groups, dates)
+
+    dates = pd.Series(dates).reset_index(drop=True)
+    groups = pd.Series(groups).reset_index(drop=True)
+    y = y.reset_index(drop=True)
+
+    print(
+        f"Dataset: {len(X)} rows from "
+        f"{groups.nunique()} matches | {X.shape[1]} features\n"
+    )
+
+    # Split chronologically by date
+    unique_dates = pd.Series(dates.unique()).sort_values().to_numpy()
+
+    split_idx = int(len(unique_dates) * 0.80)
+
+    if split_idx < 3 or split_idx >= len(unique_dates):
+        raise ValueError("Not enough unique dates for the chronological split.")
+
+    development_dates = unique_dates[:split_idx]
+    test_dates = unique_dates[split_idx:]
+
+    development_mask = dates.isin(development_dates).to_numpy()
+    test_mask = dates.isin(test_dates).to_numpy()
+
+    X_dev = X.iloc[development_mask]
+    y_dev = y.iloc[development_mask]
+    groups_dev = groups.iloc[development_mask]
+    dates_dev = dates.iloc[development_mask]
+
+    X_test = X.iloc[test_mask]
+    y_test = y.iloc[test_mask]
+    groups_test = groups.iloc[test_mask]
+
+    print(f"Development matches: {groups_dev.nunique()}")
+    print(f"Final test matches: {groups_test.nunique()}\n")
+
+    # Select the best model using development data
+    best, best_name, results = train_and_select(
+        X_dev, y_dev, groups_dev, dates_dev
+    )
+
+    print("Cross-validation results:")
     print(results.round(3).to_string(index=False))
-    print(f"\nBest model: {best_name}")
+
+    print(f"\nSelected model: {best_name}")
+
+    # Evaluate on the untouched final test period
+    final_results = evaluate_holdout(
+        best, X_test, y_test, groups_test
+    )
+
+    print("\nFinal chronological test results:")
+    print(f"Accuracy: {final_results['Accuracy']:.3f}")
+    print(f"Log loss: {final_results['Log loss']:.3f}")
+    print(f"Matches: {final_results['Matches']}")
     save_model(best)
-    print(f"Saved -> {MODEL_PATH}")
+
+    print(f"\nSaved -> {MODEL_PATH}")

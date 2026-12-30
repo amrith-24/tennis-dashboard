@@ -110,6 +110,145 @@ if page == "Player Stats":
     fig.update_layout(yaxis_title="Matches", legend_title_text="")
     st.plotly_chart(fig, **STRETCH)
 
+    ##Look at recent form
+    st.divider()
+    st.subheader("Recent Form")
+
+    recent_count = st.selectbox(
+        "Number of recent matches",
+        [5, 10, 20],
+        index=0
+    )
+
+    # Create a match history containing only this player's matches.
+    player_matches = raw_df.reset_index(names="source_order")
+
+    player_matches = player_matches[
+        (player_matches["winner_name"] == player)
+        | (player_matches["loser_name"] == player)
+    ].copy()
+
+    # Identify the result and opponent from the player's perspective.
+    player_matches["Result"] = "L"
+
+    player_matches.loc[
+        player_matches["winner_name"] == player,
+        "Result"
+    ] = "W"
+
+    player_matches["Opponent"] = player_matches["winner_name"].where(
+        player_matches["loser_name"] == player,
+        player_matches["loser_name"]
+    )
+
+    # Convert tournament dates into actual pandas dates.
+    player_matches["Date"] = pd.to_datetime(
+        player_matches["tourney_date"].astype(str),
+        format="mixed",
+        errors="coerce"
+    )
+
+    # Give each tournament round an ordering value.
+    round_order = {
+        "Round Robin": 0,
+        "1st Round": 1,
+        "2nd Round": 2,
+        "3rd Round": 3,
+        "4th Round": 4,
+        "Quarterfinals": 5,
+        "Semifinals": 6,
+        "Finals": 7
+    }
+
+    player_matches["round_order"] = (
+        player_matches["round"].map(round_order).fillna(0)
+    )
+
+    # Sort from oldest to newest.
+    player_matches = player_matches.sort_values(
+        ["tourney_date", "round_order", "source_order"],
+        kind="stable"
+    )
+
+    # Select the most recent matches.
+    recent = player_matches.tail(recent_count).copy()
+
+    if len(recent) == 0:
+        st.info("No match history available.")
+    else:
+        recent_wins = (recent["Result"] == "W").sum()
+        recent_losses = (recent["Result"] == "L").sum()
+        recent_win_rate = recent_wins / len(recent)
+
+        # Display recent performance metrics.
+        c1, c2, c3 = st.columns(3)
+
+        c1.metric("Recent Wins", recent_wins)
+        c2.metric("Recent Losses", recent_losses)
+        c3.metric("Recent Win Rate", f"{recent_win_rate:.1%}")
+
+        # Prepare data for the chart.
+        recent["Match"] = range(1, len(recent) + 1)
+        recent["Win"] = (recent["Result"] == "W").astype(int)
+
+        fig_recent = px.bar(
+            recent,
+            x="Match",
+            y="Win",
+            color="Result",
+            color_discrete_map={
+                "W": GREEN,
+                "L": RED
+            },
+            hover_data=[
+                "Opponent",
+                "tourney_name",
+                "round",
+                "surface",
+                "score"
+            ],
+            title=f"{player} — Recent Match Results"
+        )
+
+        fig_recent.update_layout(
+            yaxis=dict(
+                tickmode="array",
+                tickvals=[0, 1],
+                ticktext=["Loss", "Win"],
+                range=[0, 1.1]
+            ),
+            showlegend=False
+        )
+
+        st.plotly_chart(fig_recent, **STRETCH)
+
+        # Display recent match history.
+        st.dataframe(
+            recent[
+                [
+                    "Date",
+                    "Result",
+                    "Opponent",
+                    "tourney_name",
+                    "round",
+                    "surface",
+                    "score"
+                ]
+            ].rename(columns={
+                "tourney_name": "Tournament",
+                "round": "Round",
+                "surface": "Surface",
+                "score": "Score"
+            }),
+            hide_index=True,
+            **STRETCH
+        )
+
+    st.caption(
+        "Match ordering uses tournament dates and round information. "
+        "Exact match dates are not available in this dataset."
+    )
+
     col_a, col_b = st.columns(2)
     with col_a:
         st.subheader("Beaten")
@@ -168,6 +307,200 @@ elif page == "Head-to-Head":
         for s in surfaces
     ]
     st.dataframe(pd.DataFrame(rows), hide_index=True, **STRETCH)
+
+    # ── Match History ─────────────────────────────────────────────────────
+    st.divider()
+    st.subheader("Match History")
+
+    # Create a separate copy of the head-to-head matches.
+    h2h_history = h2h.reset_index(drop=True).copy()
+    h2h_history["source_order"] = range(len(h2h_history))
+
+    # Convert tournament dates, supporting both date formats.
+    h2h_history["Date"] = pd.to_datetime(
+        h2h_history["tourney_date"].astype(str),
+        format="mixed",
+        errors="coerce"
+    )
+
+    # Assign an order to tournament rounds.
+    round_order = {
+        "Round Robin": 0,
+        "1st Round": 1,
+        "2nd Round": 2,
+        "3rd Round": 3,
+        "4th Round": 4,
+        "Quarterfinals": 5,
+        "Semifinals": 6,
+        "The Final": 7
+    }
+
+    h2h_history["round_order"] = (
+        h2h_history["round"].map(round_order).fillna(0)
+    )
+
+    # Sort matches from oldest to newest.
+    h2h_history = h2h_history.sort_values(
+        ["tourney_date", "round_order", "source_order"],
+        kind="stable"
+    ).reset_index(drop=True)
+
+    # Number the matches chronologically.
+    h2h_history["Match"] = range(1, len(h2h_history) + 1)
+
+    # Calculate each player's cumulative wins.
+    h2h_history[f"{p1} Wins"] = (
+        h2h_history["winner_name"] == p1
+    ).cumsum()
+
+    h2h_history[f"{p2} Wins"] = (
+        h2h_history["winner_name"] == p2
+    ).cumsum()
+
+    # Create the cumulative record chart.
+    fig_history = go.Figure()
+
+    fig_history.add_trace(
+        go.Scatter(
+            x=h2h_history["Match"],
+            y=h2h_history[f"{p1} Wins"],
+            mode="lines+markers",
+            name=p1,
+            line=dict(color=GREEN, width=3)
+        )
+    )
+
+    fig_history.add_trace(
+        go.Scatter(
+            x=h2h_history["Match"],
+            y=h2h_history[f"{p2} Wins"],
+            mode="lines+markers",
+            name=p2,
+            line=dict(color=RED, width=3)
+        )
+    )
+
+    fig_history.update_layout(
+        title="How the Head-to-Head Record Has Developed",
+        xaxis_title="Match Number (Oldest to Newest)",
+        yaxis_title="Cumulative Wins",
+        hovermode="x unified"
+    )
+
+    st.plotly_chart(fig_history, **STRETCH)
+
+    # Display the actual match results.
+    history_display = h2h_history[
+        [
+            "Date",
+            "tourney_name",
+            "round",
+            "surface",
+            "winner_name",
+            "score"
+        ]
+    ].rename(columns={
+        "tourney_name": "Tournament",
+        "round": "Round",
+        "surface": "Surface",
+        "winner_name": "Winner",
+        "score": "Score"
+    })
+
+    st.dataframe(
+        history_display,
+        hide_index=True,
+        **STRETCH
+    )
+
+    st.caption(
+        "Matches are ordered using tournament dates and round information. "
+        "Exact match dates are not available in this dataset."
+    )
+
+    
+    # ── Surface Performance ───────────────────────────────────────────────
+    st.divider()
+    st.subheader("Surface Performance")
+
+    surface_rows = []
+
+    for s in surfaces:
+        surface_matches = h2h[h2h["surface"] == s]
+
+        total = len(surface_matches)
+
+        p1_surface_wins = int(
+            (surface_matches["winner_name"] == p1).sum()
+        )
+
+        p2_surface_wins = int(
+            (surface_matches["winner_name"] == p2).sum()
+        )
+
+        surface_rows.append({
+            "Surface": s,
+            f"{p1} Wins": p1_surface_wins,
+            f"{p2} Wins": p2_surface_wins,
+            "Total Matches": total,
+            f"{p1} Win Rate": (
+                f"{p1_surface_wins / total:.1%}" if total else "—"
+            ),
+            f"{p2} Win Rate": (
+                f"{p2_surface_wins / total:.1%}" if total else "—"
+            )
+        })
+
+    surface_comparison = pd.DataFrame(surface_rows)
+
+    st.dataframe(
+        surface_comparison,
+        hide_index=True,
+        **STRETCH
+    )
+
+    # ── Recent Meetings ───────────────────────────────────────────────────
+    st.divider()
+    st.subheader("Recent Meetings")
+
+    recent_h2h = h2h_history.tail(5).copy()
+
+    recent_p1_wins = int(
+        (recent_h2h["winner_name"] == p1).sum()
+    )
+
+    recent_p2_wins = int(
+        (recent_h2h["winner_name"] == p2).sum()
+    )
+
+    c1, c2, c3 = st.columns(3)
+
+    c1.metric("Recent Meetings", len(recent_h2h))
+    c2.metric(f"{p1} Wins", recent_p1_wins)
+    c3.metric(f"{p2} Wins", recent_p2_wins)
+
+    recent_display = recent_h2h[
+        [
+            "Date",
+            "tourney_name",
+            "round",
+            "surface",
+            "winner_name",
+            "score"
+        ]
+    ].rename(columns={
+        "tourney_name": "Tournament",
+        "round": "Round",
+        "surface": "Surface",
+        "winner_name": "Winner",
+        "score": "Score"
+    })
+
+    st.dataframe(
+        recent_display,
+        hide_index=True,
+        **STRETCH
+    )
 
 
 # ═════════════════════════════════════════════════════════════════════════════

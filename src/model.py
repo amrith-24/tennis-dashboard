@@ -232,6 +232,82 @@ def predict_match(model, raw_df: pd.DataFrame, player_a: str, player_b: str, sur
         "predicted_winner": player_a if a_prob >= 0.5 else player_b,
     }
 
+def explain_prediction(model, raw_df, player_a, player_b, surface, prediction_date):
+    """
+    Test how sensitive the prediction is to each feature.
+
+    Each feature is neutralized in both player perspectives,
+    and the resulting probability is compared with the original.
+    """
+
+    prediction_date = pd.Timestamp(prediction_date)
+
+    historical_matches = raw_df[
+        raw_df["tourney_date"] < prediction_date
+    ].copy()
+
+    state = build_state(historical_matches)
+
+    features_a = pd.DataFrame([
+        state.features(player_a, player_b, surface)
+    ])[FEATURE_COLUMNS]
+
+    features_b = pd.DataFrame([
+        state.features(player_b, player_a, surface)
+    ])[FEATURE_COLUMNS]
+
+    # Calculate the symmetrized probability.
+    def calculate_probability(a_features, b_features):
+
+        probability_a = model.predict_proba(a_features)[0][1]
+        probability_b = model.predict_proba(b_features)[0][1]
+
+        return (probability_a + (1 - probability_b)) / 2
+
+    original_probability = calculate_probability(
+        features_a,
+        features_b
+    )
+
+    sensitivity_results = []
+
+    # Test each feature individually.
+    for feature in FEATURE_COLUMNS:
+
+        neutral_a = features_a.copy()
+        neutral_b = features_b.copy()
+
+        # Rate features use 50% as their neutral value.
+        # Difference and advantage features use zero.
+        if "diff" in feature or "advantage" in feature:
+            neutral_value = 0.0
+        else:
+            neutral_value = 0.5
+
+        neutral_a[feature] = neutral_value
+        neutral_b[feature] = neutral_value
+
+        neutral_probability = calculate_probability(
+            neutral_a,
+            neutral_b
+        )
+
+        change = original_probability - neutral_probability
+
+        sensitivity_results.append({
+            "Feature": feature,
+            "Change (percentage points)": change * 100
+        })
+
+    explanation = pd.DataFrame(sensitivity_results)
+
+    explanation = explanation.sort_values(
+        "Change (percentage points)",
+        key=abs,
+        ascending=False
+    )
+
+    return explanation, original_probability, model.__class__.__name__
 
 if __name__ == "__main__":
 

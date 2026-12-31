@@ -16,7 +16,12 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "src
 
 from data import load_matches
 from features import build_state
-from model import load_data, predict_match, train_and_select
+from model import (
+    load_data, 
+    predict_match, 
+    train_and_select, 
+    explain_prediction
+)
 
 DATA_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "matches.csv")
 GREEN, RED = "#2ecc71", "#e74c3c"
@@ -508,59 +513,200 @@ elif page == "Head-to-Head":
 # ═════════════════════════════════════════════════════════════════════════════
 elif page == "Predict a Match":
     st.title("🔮 Match Predictor")
-    st.write("Pick two players and a surface to get a model-estimated win probability.")
+    st.write("Select two players and a surface " 
+    "to estimate their chances of winning based on historical performance.")
+
+
+    st.divider()
+
+    # ── Prediction Inputs ─────────────────────────────────────────────────
+    st.subheader("Match Setup")
 
     col1, col2, col3 = st.columns(3)
+
     player_a = col1.selectbox("Player A", players, index=0)
     player_b = col2.selectbox("Player B", players, index=1)
     surface = col3.selectbox("Surface", surfaces)
-    prediction_date = st.date_input("Prediction Date", value=pd.Timestamp.today().date())
+
+    prediction_date = st.date_input(
+        "Prediction Date",
+        value=pd.Timestamp.today().date()
+    )
 
     if player_a == player_b:
-        st.warning("Select two different players.")
+        st.warning("Please select two different players.")
         st.stop()
 
-    if st.button("Predict", type="primary"):
-        result = predict_match(model, raw_df, player_a, player_b, surface, prediction_date)
-        a_prob, b_prob, winner = result["player_a_prob"], result["player_b_prob"], result["predicted_winner"]
+    st.divider()
 
-        st.divider()
-        st.subheader(f"Predicted winner: **{winner}** 🏆")
+    # ── Run Prediction ────────────────────────────────────────────────────
+    if st.button("Predict Match", type="primary"):
 
-        fig = go.Figure(
-            go.Bar(
-                x=[a_prob, b_prob], y=[player_a, player_b], orientation="h",
-                marker_color=[GREEN if player_a == winner else RED,
-                              GREEN if player_b == winner else RED],
-                text=[f"{a_prob:.0%}", f"{b_prob:.0%}"], textposition="inside",
+        try:
+            with st.spinner("Analyzing historical match data..."):
+                result = predict_match(
+                    model,
+                    raw_df,
+                    player_a,
+                    player_b,
+                    surface,
+                    prediction_date
+                )
+                explanation, _, _ = explain_prediction(
+                model,
+                raw_df,
+                player_a,
+                player_b,
+                surface,
+                prediction_date
+                )
+
+            a_prob = result["player_a_prob"]
+            b_prob = result["player_b_prob"]
+            winner = result["predicted_winner"]
+
+            # Validate returned probabilities.
+            if not (
+                0 <= a_prob <= 1
+                and 0 <= b_prob <= 1
+            ):
+                raise ValueError("The model returned invalid probabilities.")
+
+            if abs(a_prob + b_prob - 1) > 0.001:
+                raise ValueError("The predicted probabilities do not sum to 100%.")
+
+        except Exception as err:
+            st.error(f"Could not generate prediction: {err}")
+
+        else:
+            # ── Prediction Result ─────────────────────────────────────────
+            st.subheader("Prediction Result")
+
+            st.success(f"🏆 Model favors: {winner}")
+
+            c1, c2 = st.columns(2)
+
+            c1.metric(
+                f"{player_a} Win Probability",
+                f"{a_prob:.1%}"
             )
-        )
-        fig.update_layout(
-            title=f"Win Probability — {surface}",
-            xaxis=dict(range=[0, 1], tickformat=".0%"), showlegend=False, height=220,
-        )
-        st.plotly_chart(fig, **STRETCH)
 
-        with st.expander("📐 How was this calculated?"):
-            historical_matches = raw_df[raw_df["tourney_date"] < pd.Timestamp(prediction_date)].copy()
-            state = build_state(historical_matches)
-            feat_df = pd.DataFrame(
-                {
-                    "Feature": ["Overall win rate", f"Win rate ({surface})", "Head-to-head rate"],
-                    player_a: [f"{state.win_rate(player_a):.0%}",
-                               f"{state.surface_rate(player_a, surface):.0%}",
-                               f"{state.h2h_rate(player_a, player_b):.0%}"],
-                    player_b: [f"{state.win_rate(player_b):.0%}",
-                               f"{state.surface_rate(player_b, surface):.0%}",
-                               f"{state.h2h_rate(player_b, player_a):.0%}"],
-                }
+            c2.metric(
+                f"{player_b} Win Probability",
+                f"{b_prob:.1%}"
             )
-            st.dataframe(feat_df, hide_index=True, **STRETCH)
+
+            # ── Probability Chart ─────────────────────────────────────────
+            fig = go.Figure(
+                go.Bar(
+                    x=[a_prob, b_prob],
+                    y=[player_a, player_b],
+                    orientation="h",
+                    marker_color=[
+                        GREEN if player_a == winner else RED,
+                        GREEN if player_b == winner else RED
+                    ],
+                    text=[f"{a_prob:.1%}", f"{b_prob:.1%}"],
+                    textposition="inside"
+                )
+            )
+
+            fig.update_layout(
+                title=f"Estimated Win Probabilities — {surface}",
+                xaxis=dict(
+                    title="Probability",
+                    range=[0, 1],
+                    tickformat=".0%"
+                ),
+                yaxis_title="Player",
+                showlegend=False,
+                height=250
+            )
+
+            st.plotly_chart(fig, **STRETCH)
+
+            # ── Historical Data Context ───────────────────────────────────
+            historical_matches = raw_df[
+                raw_df["tourney_date"] < pd.Timestamp(prediction_date)
+            ]
+
             st.caption(
-                f"Model: {model_name}. Rates are smoothed toward 50% so players with few "
-                "matches aren't over-rated. See **Model Performance** for how reliable this is."
+                f"Prediction based on {len(historical_matches):,} "
+                f"historical matches available before "
+                f"{prediction_date.strftime('%B %d, %Y')}."
             )
 
+            # ── Prediction Explanation ────────────────────────────────────
+            with st.expander("📐 Understand this prediction"):
+
+                state = build_state(historical_matches)
+
+                feat_df = pd.DataFrame({
+                    "Feature": [
+                        "Overall win rate",
+                        f"Win rate ({surface})",
+                        "Head-to-head rate"
+                    ],
+                    player_a: [
+                        f"{state.win_rate(player_a):.1%}",
+                        f"{state.surface_rate(player_a, surface):.1%}",
+                        f"{state.h2h_rate(player_a, player_b):.1%}"
+                    ],
+                    player_b: [
+                        f"{state.win_rate(player_b):.1%}",
+                        f"{state.surface_rate(player_b, surface):.1%}",
+                        f"{state.h2h_rate(player_b, player_a):.1%}"
+                    ]
+                })
+
+                st.write(
+                    "The following statistics provide context for the "
+                    "model's prediction:"
+                )
+
+                st.dataframe(
+                    feat_df,
+                    hide_index=True,
+                    **STRETCH
+                )
+
+                st.divider()
+
+                st.subheader("What Influenced the Prediction?")
+
+                st.write(
+                    "The table below shows how the predicted probability changes "
+                    "when each feature is individually neutralized."
+                )
+
+                display_explanation = explanation.copy()
+
+                display_explanation["Change (percentage points)"] = (
+                    display_explanation["Change (percentage points)"].map(
+                        lambda x: f"{x:+.2f} pp"
+                    )
+                )
+
+                st.dataframe(
+                    display_explanation,
+                    hide_index=True,
+                    **STRETCH
+                )
+
+                st.caption(
+                    "A positive change means the original feature information "
+                    "increased Player A's predicted probability. A negative change "
+                    "means it decreased Player A's probability. These are individual "
+                    "sensitivity tests, not causal effects. Features may overlap, "
+                    "so their changes should not be added together."
+                )
+
+                st.caption(
+                    f"Model used: {model_name}. "
+                    "These statistics are contextual features, not separate "
+                    "predictions or proof of which feature caused the result. "
+                    "Rates are smoothed toward 50% when historical data is limited."
+                )
 
 # ═════════════════════════════════════════════════════════════════════════════
 # Model Performance

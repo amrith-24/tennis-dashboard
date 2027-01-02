@@ -216,16 +216,53 @@ def predict_match(model, raw_df: pd.DataFrame, player_a: str, player_b: str, sur
     a neutral 0.5 prior. The prediction is symmetrised (averaged over both orderings) 
     so that swapping A and B always gives mirrored probabilities.
     """
-    prediction_date = pd.Timestamp(prediction_date)
-    historical_matches = raw_df[raw_df["tourney_date"] < prediction_date].copy()
+    if not isinstance(player_a, str) or not player_a.strip():
+        raise ValueError("Player A must be a non-empty name.")
+
+    if not isinstance(player_b, str) or not player_b.strip():
+        raise ValueError("Player B must be a non-empty name.")
+
+    if player_a == player_b:
+        raise ValueError("Player A and Player B must be different.")
+
+    # Validate surface.
+    valid_surfaces = {"Hard", "Clay", "Grass"}
+
+    if surface not in valid_surfaces:
+        raise ValueError("Surface must be Hard, Clay, or Grass.")
+
+    # Validate prediction date.
+    try:
+        prediction_date = pd.Timestamp(prediction_date)
+    except (ValueError, TypeError):
+        raise ValueError("Invalid prediction date.")
+
+    if pd.isna(prediction_date):
+        raise ValueError("Invalid prediction date.")
+
+    # Validate historical dataset.
+    required_columns = {"tourney_date", "winner_name", "loser_name", "surface"}
+
+    if not required_columns.issubset(raw_df.columns):
+        raise ValueError("Historical dataset is missing required columns.")
+
+    # Only use matches before prediction date.
+    historical_matches = raw_df[
+        raw_df["tourney_date"] < prediction_date
+    ].copy()
+
     state = build_state(historical_matches)
 
     def p_a_wins(a, b):
         X = pd.DataFrame([state.features(a, b, surface)])[FEATURE_COLUMNS]
-        assert list(X.columns) == FEATURE_COLUMNS, "Feature columns mismatch"
         return float(model.predict_proba(X)[0][1])
 
-    a_prob = (p_a_wins(player_a, player_b) + (1 - p_a_wins(player_b, player_a))) / 2
+    # Average both player orderings to enforce symmetry.
+    a_prob = (
+        p_a_wins(player_a, player_b)
+        + (1 - p_a_wins(player_b, player_a))
+    ) / 2
+
     return {
         "player_a_prob": round(a_prob, 3),
         "player_b_prob": round(1 - a_prob, 3),

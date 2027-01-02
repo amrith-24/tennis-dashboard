@@ -48,20 +48,22 @@ def test_future_results_do_not_change_past_features(matches):
 
 
 def test_predictions_are_symmetric(matches):
-    X, y, g = load_data(os.path.join(ROOT, "matches.csv"))
-    model, _, _ = train_and_select(X, y, g)
-    ab = predict_match(model, matches, "Carlos Alcaraz", "Novak Djokovic", "Clay")
-    ba = predict_match(model, matches, "Novak Djokovic", "Carlos Alcaraz", "Clay")
+    X, y, groups, dates = load_data(os.path.join(ROOT, "matches.csv"))
+    model, _, _ = train_and_select(X, y, groups, dates)
+    prediction_date = pd.Timestamp("2026-12-01")
+    ab = predict_match(model, matches, "Carlos Alcaraz", "Novak Djokovic", "Clay", prediction_date)
+    ba = predict_match(model, matches, "Novak Djokovic", "Carlos Alcaraz", "Clay", prediction_date)
     assert ab["player_a_prob"] == pytest.approx(ba["player_b_prob"], abs=1e-3)
     assert ab["player_a_prob"] + ab["player_b_prob"] == pytest.approx(1.0)
 
 
 def test_unknown_player_does_not_crash(matches):
-    X, y, g = load_data(os.path.join(ROOT, "matches.csv"))
-    model, _, _ = train_and_select(X, y, g)
-    res = predict_match(model, matches, "Nobody Known", "Carlos Alcaraz", "Hard")
+    X, y, groups, dates = load_data(os.path.join(ROOT, "matches.csv"))
+    model, _, _ = train_and_select(X, y, groups, dates)
+    res = predict_match(model, matches, "Nobody Known", "Carlos Alcaraz", "Hard", pd.Timestamp("2026-12-01"))
     assert 0 <= res["player_a_prob"] <= 1
-
+    assert 0 <= res["player_b_prob"] <= 1
+    assert res["player_a_prob"] + res["player_b_prob"] == pytest.approx(1.0)
 
 def test_app_pages_render_without_exceptions():
     from streamlit.testing.v1 import AppTest
@@ -74,3 +76,117 @@ def test_app_pages_render_without_exceptions():
     at.sidebar.radio[0].set_value("Predict a Match").run()
     at.button[0].click().run()
     assert not at.exception
+
+def test_prediction_with_no_historical_matches(matches):
+    X, y, groups, dates = load_data(
+        os.path.join(ROOT, "matches.csv")
+    )
+
+    model, _, _ = train_and_select(X, y, groups, dates)
+
+    result = predict_match(
+        model,
+        matches,
+        "Carlos Alcaraz",
+        "Novak Djokovic",
+        "Hard",
+        pd.Timestamp("2020-01-01")
+    )
+
+    assert result["player_a_prob"] == pytest.approx(0.5)
+    assert result["player_b_prob"] == pytest.approx(0.5)
+
+def test_prediction_with_one_unknown_player(matches):
+    X, y, groups, dates = load_data(
+        os.path.join(ROOT, "matches.csv")
+    )
+
+    model, _, _ = train_and_select(X, y, groups, dates)
+
+    result = predict_match(
+        model,
+        matches,
+        "Nobody Known",
+        "Carlos Alcaraz",
+        "Clay",
+        pd.Timestamp("2026-12-01")
+    )
+
+    assert 0 <= result["player_a_prob"] <= 1
+    assert 0 <= result["player_b_prob"] <= 1
+    assert result["player_a_prob"] + result["player_b_prob"] == pytest.approx(1.0)
+
+def test_same_player_prediction_is_rejected(matches):
+    X, y, groups, dates = load_data(
+        os.path.join(ROOT, "matches.csv")
+    )
+
+    model, _, _ = train_and_select(X, y, groups, dates)
+
+    with pytest.raises(ValueError):
+        predict_match(
+            model,
+            matches,
+            "Carlos Alcaraz",
+            "Carlos Alcaraz",
+            "Hard",
+            pd.Timestamp("2026-12-01")
+        )
+
+def test_build_features_without_dates():
+    data = pd.DataFrame({
+        "winner_name": ["Player A", "Player B"],
+        "loser_name": ["Player B", "Player C"],
+        "surface": ["Hard", "Clay"]
+    })
+
+    features = build_features(data)
+
+    assert len(features) == 4
+    assert features["match_id"].tolist() == [0, 0, 1, 1]
+    assert features["label"].tolist() == [1, 0, 1, 0]
+
+    # The first match should use neutral historical statistics.
+    assert features.iloc[0]["player_a_win_rate"] == 0.5
+
+
+def test_prediction_rejects_invalid_surface(matches):
+    X, y, groups, dates = load_data(
+        os.path.join(ROOT, "matches.csv")
+    )
+    model, _, _ = train_and_select(X, y, groups, dates)
+
+    with pytest.raises(ValueError):
+        predict_match(
+            model, matches,
+            "Carlos Alcaraz", "Novak Djokovic",
+            "Carpet", pd.Timestamp("2026-12-01")
+        )
+
+
+def test_prediction_rejects_empty_player_name(matches):
+    X, y, groups, dates = load_data(
+        os.path.join(ROOT, "matches.csv")
+    )
+    model, _, _ = train_and_select(X, y, groups, dates)
+
+    with pytest.raises(ValueError):
+        predict_match(
+            model, matches,
+            "", "Novak Djokovic",
+            "Hard", pd.Timestamp("2026-12-01")
+        )
+
+
+def test_prediction_rejects_invalid_date(matches):
+    X, y, groups, dates = load_data(
+        os.path.join(ROOT, "matches.csv")
+    )
+    model, _, _ = train_and_select(X, y, groups, dates)
+
+    with pytest.raises(ValueError):
+        predict_match(
+            model, matches,
+            "Carlos Alcaraz", "Novak Djokovic",
+            "Hard", "not-a-date"
+        )
